@@ -293,7 +293,7 @@
 
 ## 安装
 
-发行包见 [GitHub Releases](https://github.com/halifox/nat/releases)。
+发行包见 [GitHub Releases](https://github.com/halifox/nat_toolbox/releases)。
 
 ### Android
 
@@ -350,7 +350,7 @@
 ### 获取并运行
 
 ```bash
-git clone https://github.com/halifox/nat.git
+git clone https://github.com/halifox/nat_toolbox.git
 cd nat
 flutter pub get --enforce-lockfile
 flutter devices
@@ -397,4 +397,4 @@ flutter run -d DEVICE_ID
 
 ## 参与贡献
 
-提交 [Issue](https://github.com/halifox/nat/issues) 时请附上应用版本、平台、复现步骤和脱敏结果。
+提交 [Issue](https://github.com/halifox/nat_toolbox/issues) 时请附上应用版本、平台、复现步骤和脱敏结果。
