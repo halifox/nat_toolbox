@@ -297,11 +297,11 @@
 
 ### Android
 
-在 ARM64（arm64-v8a）设备上下载 `NAT-Toolbox-<版本>-arm64.apk`，按系统提示安装。旧版 APK 若使用与新版不同的签名，Android 会拒绝覆盖安装。卸载会删除应用本地数据，请先导出需要保留的报告。
+在 ARM64（arm64-v8a）设备上下载 `NAT-Toolbox-android-arm64-<版本>.apk`，按系统提示安装。旧版 APK 若使用与新版不同的签名，Android 会拒绝覆盖安装。卸载会删除应用本地数据，请先导出需要保留的报告。
 
 ### iOS
 
-1. 从 GitHub Releases 下载未签名的 `NAT-Toolbox-<版本>-arm64.ipa`，保存到 iPhone 的「文件」App。
+1. 从 GitHub Releases 下载未签名的 `NAT-Toolbox-ios-arm64-unsigned-<版本>.ipa`，保存到 iPhone 的「文件」App。
 2. 首次使用时，按 [SideStore 官方安装教程](https://docs.sidestore.io/docs/installation/install.html) 完成配置。
 3. 打开 SideStore，进入 **My Apps → +**，选择下载的 IPA，等待 SideStore 完成签名和安装。
 
@@ -309,7 +309,7 @@
 
 ### macOS
 
-1. 从 GitHub Releases 下载 `NAT-Toolbox-<版本>-universal.dmg`，打开磁盘映像，把应用拖到「应用程序」，再双击打开。
+1. 从 GitHub Releases 下载 `NAT-Toolbox-macos-universal-<版本>.dmg`，打开磁盘映像，把应用拖到「应用程序」，再双击打开。
 2. 如果首次打开时提示无法验证开发者或无法验证 App，请先关闭提示，然后进入 **系统设置 → 隐私与安全性**，向下滚动到「安全性」。
 3. 找到对应应用的提示，点击 **仍要打开（Open Anyway）**，按系统提示完成验证并确认打开。参见 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
@@ -317,8 +317,8 @@
 
 | 平台 | 发行文件 | 使用方式 |
 | --- | --- | --- |
-| Windows x64 | `NAT-Toolbox-<版本>-x64.exe` | 运行安装器，从开始菜单启动。可在「设置 → 应用」卸载。 |
-| Debian / Ubuntu x64 | `NAT-Toolbox-<版本>-x64.deb` | 使用软件中心或 `sudo apt install ./NAT-Toolbox-<版本>-x64.deb` 安装，从应用菜单启动。使用 `sudo apt remove nat-toolbox` 卸载。 |
+| Windows x64 | `NAT-Toolbox-windows-x64-<版本>.exe` | 运行安装器，从开始菜单启动。可在「设置 → 应用」卸载。 |
+| Debian / Ubuntu x64 | `NAT-Toolbox-linux-x64-<版本>.deb` | 使用软件中心或 `sudo apt install ./NAT-Toolbox-linux-x64-<版本>.deb` 安装，从应用菜单启动。使用 `sudo apt remove nat-toolbox` 卸载。 |
 
 ## 使用说明与限制
 
@@ -375,9 +375,17 @@ flutter run -d DEVICE_ID
 ### GitHub 发布
 
 - 在仓库的 Actions secrets 中配置 `NAT_ANDROID_KEYSTORE_BASE64`（keystore 的 Base64 内容）、`NAT_ANDROID_STORE_PASSWORD`、`NAT_ANDROID_KEY_ALIAS` 和 `NAT_ANDROID_KEY_PASSWORD`。如果要覆盖升级已发布的 APK，先用 `apksigner verify --print-certs` 核对旧包证书与发布密钥是否一致。
-- 在仓库的 Actions 设置中允许 GitHub Actions 创建 PR，并在 `master` 分支规则中启用 Flutter 和 Go 的必需检查。Release Please 用仓库令牌创建发布 PR，GitHub 可能要求维护者批准该 PR 的工作流运行。
-- 合并 Release Please 的发布 PR 后，工作流会创建草稿和版本 tag，并针对 tag 对应的提交执行 Flutter 和 Go 检查。Android 和 Apple 产物使用该提交的第一父链提交数作为构建号，同一提交重跑时构建号保持一致。五个平台产物上传完成后才公开 Release。每个下载文件的 SHA-256 摘要由 GitHub Release 提供。
-- 可以在 **Multi-platform build** 手动填写已有版本 tag 重试。留空只生成 Actions 构建产物。手工创建正式版本 tag 时，tag 应与对应提交的 `pubspec.yaml` 版本一致，并且该提交已进入 `master`。
+- `master` 更新时，**Automatic CalVer release** 自动为分支最新提交分配并推送版本标签，然后调用发布构建。同一提交已有标签时会跳过创建。版本按 UTC 使用 `YYYY.M.PATCH`，月份不补零，每月从 `0` 开始，后续每版加一，例如 `2026.12.0`、`2026.12.1`、`2027.1.0`。
+- 也可以手动推送 `vYYYY.M.PATCH` 标签发版。标签须指向 `master` 第一父链上比上一版更新的提交。自动发版失败后，在 **Multi-platform build** 填入已创建的标签重试。
+- 标签决定正式构建的应用版本。工作流检查该标签对应的提交，使用第一父链提交数作为构建号。CalVer 首版构建号必须高于 `4.3.0` 的 `74`，后续构建号随发布版本递增，重试同一标签时保持不变。
+- 在 **Multi-platform build** 手动填写已存在的 CalVer 标签，可以构建该标签并发布或重试草稿。留空时使用所选引用的 `pubspec.yaml` 版本，只上传 Actions 构建产物，Android APK 使用调试密钥签名并在文件名中标注 `debug-signed`。
+- 工作流核对五个附件后公开 Release，GitHub 提供各附件的 SHA-256 摘要。以 `v2026.12.0` 为例，附件如下。
+
+  - `NAT-Toolbox-android-arm64-2026.12.0.apk`
+  - `NAT-Toolbox-ios-arm64-unsigned-2026.12.0.ipa`
+  - `NAT-Toolbox-windows-x64-2026.12.0.exe`
+  - `NAT-Toolbox-linux-x64-2026.12.0.deb`
+  - `NAT-Toolbox-macos-universal-2026.12.0.dmg`
 
 ### 技术栈与检查
 

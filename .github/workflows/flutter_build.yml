@@ -4,24 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing version tag to publish or retry. Leave blank for build artifacts only.
+        description: Existing CalVer tag (vYYYY.M.PATCH) to publish or retry. Leave blank for build artifacts only.
         type: string
   workflow_call:
     inputs:
       release_tag:
         type: string
         required: true
-    secrets:
-      NAT_ANDROID_KEYSTORE_BASE64:
-        required: false
-      NAT_ANDROID_STORE_PASSWORD:
-        required: false
-      NAT_ANDROID_KEY_ALIAS:
-        required: false
-      NAT_ANDROID_KEY_PASSWORD:
-        required: false
   push:
-    tags: ['[0-9]*.[0-9]*.[0-9]*']
+    tags: ['**']
 
 permissions:
   contents: read
@@ -44,30 +35,68 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: source
+        shell: bash
         env:
           INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          fail() { echo "::error::$1"; exit 1; }
+          calver='[1-9][0-9]{3}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)'
           tag="$INPUT_TAG"
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
             tag="$GITHUB_REF_NAME"
           fi
           sha="$(git rev-parse HEAD)"
           if [[ -n "$tag" ]]; then
-            [[ "$tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-            sha="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
-            git merge-base --is-ancestor "$sha" origin/master
+            [[ "$tag" =~ ^v$calver$ ]] || fail "Expected vYYYY.M.PATCH, got: $tag"
+            sha="$(git rev-parse --verify "refs/tags/$tag^{commit}")" || fail "Tag does not exist: $tag"
+            version="${tag#v}"
+          else
+            configured="$(git show "$sha:pubspec.yaml" | sed -n 's/^version: //p')"
+            version="${configured%%+*}"
+            [[ "$version" =~ ^$calver$ ]] || fail 'pubspec.yaml must declare a CalVer version.'
           fi
-          version="$(git show "$sha:pubspec.yaml" | sed -n 's/^version: //p')"
-          version="${version%%+*}"
-          [[ -n "$version" ]]
+
+          build_number="$(git rev-list --count --first-parent "$sha")"
           if [[ -n "$tag" ]]; then
-            [[ "$version" == "$tag" ]]
-            version="$tag"
+            # Use the first-parent history of master so build numbers remain comparable.
+            master_history="$(git rev-list --first-parent origin/master)"
+            grep -Fxq "$sha" <<< "$master_history" || fail "Tag must point to a first-parent commit on master: $tag"
+            (( build_number > 74 )) || fail 'Build number must exceed 4.3.0 (74).'
+
+            # Check adjacent versions so a retry keeps its build number.
+            previous=''
+            next=''
+            seen=false
+            for candidate in $(git tag --sort=version:refname --list 'v*'); do
+              [[ "$candidate" =~ ^v$calver$ ]] || continue
+              if [[ "$candidate" == "$tag" ]]; then
+                seen=true
+              elif [[ "$seen" == true ]]; then
+                next="$candidate"
+                break
+              else
+                previous="$candidate"
+              fi
+            done
+            month="${tag%.*}"
+            expected_patch=0
+            if [[ -n "$previous" ]]; then
+              previous_build="$(git rev-list --count --first-parent "refs/tags/$previous^{commit}")"
+              (( build_number > previous_build )) || fail "Build number must exceed $previous."
+              if [[ "${previous%.*}" == "$month" ]]; then
+                expected_patch=$(( ${previous##*.} + 1 ))
+              fi
+            fi
+            [[ "$tag" == "$month.$expected_patch" ]] || fail "Expected $month.$expected_patch, got $tag."
+            if [[ -n "$next" ]]; then
+              next_build="$(git rev-list --count --first-parent "refs/tags/$next^{commit}")"
+              (( build_number < next_build )) || fail "Build number must be lower than $next."
+            fi
           fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "build_number=$(git rev-list --count --first-parent "$sha")" >> "$GITHUB_OUTPUT"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: source
@@ -82,11 +111,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, platform: apk, asset_suffix: arm64.apk, args: --target-platform=android-arm64 --split-per-abi --android-project-arg=force-version-code-ignoring-abi=true }
-          - { os: ubuntu-latest, platform: linux, asset_suffix: x64.deb }
-          - { os: windows-latest, platform: windows, asset_suffix: x64.exe }
-          - { os: macos-latest, platform: macos, asset_suffix: universal.dmg }
-          - { os: macos-latest, platform: ios, asset_suffix: arm64.ipa, args: --no-codesign }
+          - { os: ubuntu-latest, platform: apk, asset_stem: android-arm64, extension: apk, args: --target-platform=android-arm64 --split-per-abi --android-project-arg=force-version-code-ignoring-abi=true }
+          - { os: ubuntu-latest, platform: linux, asset_stem: linux-x64, extension: deb }
+          - { os: windows-latest, platform: windows, asset_stem: windows-x64, extension: exe }
+          - { os: macos-latest, platform: macos, asset_stem: macos-universal, extension: dmg }
+          - { os: macos-latest, platform: ios, asset_stem: ios-arm64-unsigned, extension: ipa, args: --no-codesign }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -130,10 +159,11 @@ jobs:
           NAT_ANDROID_STORE_PASSWORD: ${{ matrix.platform == 'apk' && needs.source.outputs.tag != '' && secrets.NAT_ANDROID_STORE_PASSWORD || '' }}
           NAT_ANDROID_KEY_ALIAS: ${{ matrix.platform == 'apk' && needs.source.outputs.tag != '' && secrets.NAT_ANDROID_KEY_ALIAS || '' }}
           NAT_ANDROID_KEY_PASSWORD: ${{ matrix.platform == 'apk' && needs.source.outputs.tag != '' && secrets.NAT_ANDROID_KEY_PASSWORD || '' }}
+          VERSION: ${{ needs.source.outputs.version }}
           BUILD_NUMBER: ${{ needs.source.outputs.build_number }}
         run: |
           flutter pub get --enforce-lockfile
-          flutter build ${{ matrix.platform }} --release --build-number="$BUILD_NUMBER" ${{ matrix.args }}
+          flutter build ${{ matrix.platform }} --release --build-name="$VERSION" --build-number="$BUILD_NUMBER" ${{ matrix.args }}
           git diff --exit-code -- pubspec.lock
       - name: Remove Android signing material
         if: always() && matrix.platform == 'apk'
@@ -143,7 +173,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
-          ASSET: NAT-Toolbox-${{ needs.source.outputs.version }}-${{ matrix.asset_suffix }}
+          ASSET: NAT-Toolbox-${{ matrix.asset_stem }}-${{ needs.source.outputs.version }}.${{ matrix.extension }}
           VERSION: ${{ needs.source.outputs.version }}
         run: ./packaging/windows.ps1 -Asset $env:ASSET -Version $env:VERSION
       - name: Package asset
@@ -151,11 +181,13 @@ jobs:
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
+          TAG: ${{ needs.source.outputs.tag }}
           VERSION: ${{ needs.source.outputs.version }}
-          ASSET: NAT-Toolbox-${{ needs.source.outputs.version }}-${{ matrix.asset_suffix }}
+          ASSET: NAT-Toolbox-${{ matrix.asset_stem }}-${{ needs.source.outputs.version }}.${{ matrix.extension }}
         run: |
           case "$PLATFORM" in
             apk)
+              if [[ -z "$TAG" ]]; then ASSET="NAT-Toolbox-android-arm64-debug-signed-$VERSION.apk"; fi
               cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "$ASSET"
               architectures="$(unzip -Z1 "$ASSET" | awk -F/ '$1 == "lib" && $3 ~ /[.]so$/ { print $2 }' | sort -u)"
               if [[ "$architectures" != arm64-v8a ]]; then
@@ -167,8 +199,18 @@ jobs:
             windows) ;; # The installer was built and tested by the PowerShell step.
             macos) bash packaging/macos.sh "$ASSET" ;;
             ios)
+              app=build/ios/iphoneos/Runner.app
+              executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+              if [[ "$(lipo -archs "$app/$executable")" != arm64 ]]; then
+                echo '::error::Expected an arm64-only iOS executable.'
+                exit 1
+              fi
+              if codesign -d "$app" 2>/dev/null; then
+                echo '::error::Expected an unsigned iOS application.'
+                exit 1
+              fi
               mkdir -p "$RUNNER_TEMP/Payload"
-              ditto build/ios/iphoneos/Runner.app "$RUNNER_TEMP/Payload/Runner.app"
+              ditto "$app" "$RUNNER_TEMP/Payload/Runner.app"
               (cd "$RUNNER_TEMP" && ditto -c -k --keepParent Payload "$GITHUB_WORKSPACE/$ASSET")
               ;;
           esac
@@ -176,7 +218,7 @@ jobs:
           echo "path=$ASSET" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
-          name: nat-${{ matrix.platform }}
+          name: ${{ steps.package.outputs.path }}
           path: ${{ steps.package.outputs.path }}
           if-no-files-found: error
           overwrite: true
@@ -190,20 +232,25 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: nat-*
+          pattern: NAT-Toolbox-*-${{ needs.source.outputs.version }}.*
           merge-multiple: true
           path: release-assets
       - name: Publish complete release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.source.outputs.tag }}
+          VERSION: ${{ needs.source.outputs.version }}
         run: |
           cd release-assets
           assets=()
-          for suffix in arm64.apk x64.deb x64.exe universal.dmg arm64.ipa; do
-            asset="NAT-Toolbox-$TAG-$suffix"
-            test -s "$asset"
+          for file in android-arm64.apk linux-x64.deb windows-x64.exe macos-universal.dmg ios-arm64-unsigned.ipa; do
+            asset="NAT-Toolbox-${file%.*}-$VERSION.${file##*.}"
+            if [[ ! -f "$asset" || ! -s "$asset" ]]; then
+              echo "::error::Missing or empty release asset: $asset"
+              exit 1
+            fi
             assets+=("$asset")
           done
           if gh release view "$TAG" --json isDraft --jq .isDraft > "$RUNNER_TEMP/release-is-draft"; then
@@ -215,4 +262,10 @@ jobs:
             gh release create "$TAG" --verify-tag --draft --generate-notes
           fi
           gh release upload "$TAG" "${assets[@]}" --clobber
+          expected="$(printf '%s\n' "${assets[@]}" | LC_ALL=C sort)"
+          uploaded="$(gh release view "$TAG" --json assets --jq '.assets[].name' | LC_ALL=C sort)"
+          if [[ "$uploaded" != "$expected" ]]; then
+            echo "::error::Draft $TAG does not contain exactly the expected release attachments."
+            exit 1
+          fi
           gh release edit "$TAG" --draft=false

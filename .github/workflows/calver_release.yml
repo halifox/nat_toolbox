@@ -1,0 +1,84 @@
+name: Automatic CalVer release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nat-auto-calver
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+          fetch-depth: 0
+      - id: tag
+        shell: bash
+        run: |
+          sha=$(git rev-parse HEAD)
+          if [[ "$sha" != "$GITHUB_SHA" ]]; then
+            echo 'A newer master push superseded this run.'
+            exit 0
+          fi
+          build_number=$(git rev-list --count --first-parent "$sha")
+          month=$(date -u +'%Y.%-m')
+          calver='[1-9][0-9]{3}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)'
+          latest=''
+          for candidate in $(git tag --sort=-version:refname --list 'v*'); do
+            [[ "$candidate" =~ ^v$calver$ ]] || continue
+            latest="$candidate"
+            break
+          done
+
+          patch=0
+          if [[ -n "$latest" ]]; then
+            previous_sha=$(git rev-parse "refs/tags/$latest^{commit}")
+            if [[ "$previous_sha" == "$sha" ]]; then
+              echo "Commit already has release tag $latest. Use Multi-platform build to retry it."
+              exit 0
+            fi
+            previous_build=$(git rev-list --count --first-parent "$previous_sha")
+            if (( build_number <= previous_build )); then
+              echo "::error::Build number must exceed $latest ($previous_build)."
+              exit 1
+            fi
+            if [[ "${latest%.*}" == "v$month" ]]; then
+              patch=$(( ${latest##*.} + 1 ))
+            else
+              previous_month="${latest%.*}"
+              previous_month="${previous_month#v}"
+              if [[ "$(printf '%s\n' "$previous_month" "$month" | sort -V | head -n 1)" != "$previous_month" ]]; then
+                echo "::error::Release month $month is earlier than $latest."
+                exit 1
+              fi
+            fi
+          fi
+          if (( build_number <= 74 )); then
+            echo '::error::Build number must exceed 4.3.0 (74).'
+            exit 1
+          fi
+          tag="v$month.$patch"
+          git tag "$tag" "$sha"
+          git push origin "refs/tags/$tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/flutter_build.yml
+    with:
+      release_tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit
